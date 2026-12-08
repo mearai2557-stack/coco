@@ -3,10 +3,12 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  addFermentationLog,
   completeBatch,
   createFarmer,
   createPurchase,
   createSale,
+  deleteFermentationLog,
   deletePurchase,
   deleteSale,
   getDashboardSummary,
@@ -19,6 +21,7 @@ import {
   listSales,
   resetAllData,
   startBatch,
+  startDryingBatch,
 } from './server/db.ts';
 
 initDatabase();
@@ -95,6 +98,33 @@ app.post('/api/batches/start', (req, res) => {
   try {
     const batch = startBatch(req.body);
     res.status(201).json(batch);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/batches/:id/logs', (req, res) => {
+  try {
+    const log = addFermentationLog(Number(req.params.id), req.body);
+    res.status(201).json(log);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.delete('/api/batches/:id/logs/:logId', (req, res) => {
+  try {
+    deleteFermentationLog(Number(req.params.id), Number(req.params.logId));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/batches/:id/start-drying', (req, res) => {
+  try {
+    const batch = startDryingBatch(Number(req.params.id), req.body);
+    res.json(batch);
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }

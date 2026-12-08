@@ -140,7 +140,7 @@ export function Layout({
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#57534E]">อยู่ระหว่างหมัก</span>
+                <span className="text-[#57534E]">อยู่ระหว่างหมัก/ตาก</span>
                 <span className="font-mono tabular-nums font-medium text-[#B45309]">
                   {summary.fermenting_batch_count} รอบ · {formatKg(summary.fermenting_wet_kg, 0)}
                 </span>

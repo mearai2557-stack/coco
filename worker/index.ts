@@ -5,6 +5,7 @@ import type {
   CocoaGrade,
   DashboardSummary,
   Farmer,
+  FermentationLog,
   FreshPurchase,
   GradeStockSummary,
   ProcessingBatch,
@@ -68,8 +69,9 @@ const DDL_STATEMENTS = [
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     batch_code TEXT NOT NULL UNIQUE,
     started_date TEXT NOT NULL,
+    drying_started_date TEXT,
     completed_date TEXT,
-    status TEXT NOT NULL CHECK (status IN ('fermenting', 'completed')),
+    status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
     fresh_used_kg REAL NOT NULL DEFAULT 0,
     fresh_cost_allocated REAL NOT NULL DEFAULT 0,
     wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
@@ -85,6 +87,17 @@ const DDL_STATEMENTS = [
     cost_per_dried_kg REAL NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS fermentation_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL,
+    log_date TEXT NOT NULL,
+    log_time TEXT NOT NULL DEFAULT '',
+    temperature_c REAL NOT NULL,
+    turned INTEGER NOT NULL DEFAULT 0 CHECK (turned IN (0, 1)),
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
   )`,
   `CREATE TABLE IF NOT EXISTS batch_grade_stock (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -125,6 +138,7 @@ const DDL_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_purchases_date ON fresh_purchases(scheduled_date)`,
   `CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status)`,
+  `CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id)`,
   `CREATE INDEX IF NOT EXISTS idx_sales_date ON sales_dispatches(dispatch_date)`,
   `CREATE INDEX IF NOT EXISTS idx_ledger_date ON stock_ledger(tx_date, id)`,
 ];
@@ -172,6 +186,59 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
     }
     if (!(await hasColumnD1(db, 'processing_batches', 'wet_cost_allocated'))) {
       await db.prepare('ALTER TABLE processing_batches ADD COLUMN wet_cost_allocated REAL NOT NULL DEFAULT 0').run();
+    }
+
+    const pbRow = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='processing_batches'")
+      .first<{ sql: string }>();
+
+    if (pbRow && (!pbRow.sql.includes("'drying'") || !(await hasColumnD1(db, 'processing_batches', 'drying_started_date')))) {
+      await db.prepare('PRAGMA foreign_keys = OFF').run();
+      await db.batch([
+        db.prepare(`
+          CREATE TABLE processing_batches_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_code TEXT NOT NULL UNIQUE,
+            started_date TEXT NOT NULL,
+            drying_started_date TEXT,
+            completed_date TEXT,
+            status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
+            fresh_used_kg REAL NOT NULL DEFAULT 0,
+            fresh_cost_allocated REAL NOT NULL DEFAULT 0,
+            wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
+            wet_cost_allocated REAL NOT NULL DEFAULT 0,
+            wet_bean_kg REAL NOT NULL,
+            processing_expense REAL NOT NULL DEFAULT 0,
+            bulk_loss_kg REAL NOT NULL DEFAULT 0,
+            bulk_loss_value REAL NOT NULL DEFAULT 0,
+            grade_a_kg REAL NOT NULL DEFAULT 0,
+            grade_b_kg REAL NOT NULL DEFAULT 0,
+            grade_c_kg REAL NOT NULL DEFAULT 0,
+            dried_total_kg REAL NOT NULL DEFAULT 0,
+            cost_per_dried_kg REAL NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`
+          INSERT INTO processing_batches_new (
+            id, batch_code, started_date, drying_started_date, completed_date, status,
+            fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+            wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+            grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+          )
+          SELECT
+            id, batch_code, started_date, NULL, completed_date, status,
+            fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+            wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+            grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+          FROM processing_batches
+        `),
+        db.prepare('DROP TABLE processing_batches'),
+        db.prepare('ALTER TABLE processing_batches_new RENAME TO processing_batches'),
+        db.prepare('CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status)'),
+      ]);
+      await db.prepare('PRAGMA foreign_keys = ON').run();
     }
 
     const bgsRow = await db
@@ -304,14 +371,33 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       processingExpense: 1800,
       notes: 'ถังหมักไม้ 1-2 หมัก 6 วัน พลิกกลับทุก 48 ชม.',
     });
+    await addFermentationLog(db, b1.id, {
+      logDate: '2026-10-30',
+      logTime: '09:00',
+      temperatureC: 42.5,
+      turned: true,
+      notes: 'พลิกกลับกองครั้งที่ 1 อุณหภูมิเริ่มขึ้นดี',
+    });
+    await addFermentationLog(db, b1.id, {
+      logDate: '2026-11-01',
+      logTime: '09:00',
+      temperatureC: 47.8,
+      turned: true,
+      notes: 'พลิกกลับกองครั้งที่ 2 กลิ่นหอมผลไม้หมัก',
+    });
+    await startDryingBatch(db, b1.id, {
+      dryingStartedDate: '2026-11-03',
+      notes: 'นำขึ้นลานตากแดดโรงเรือน',
+    });
     await completeBatch(db, b1.id, {
+      dryingStartedDate: '2026-11-03',
       completedDate: '2026-11-06',
       bulkLossKg: 6,
       gradeAKg: 52,
       gradeBKg: 19,
       gradeCKg: 8,
       extraExpense: 400,
-      notes: 'ตากแดดโรงเรือน 6 วัน คัดเกรด A/B/C และปัดเมล็ดตกเกรดเป็น Bulk เข้าคลัง',
+      notes: 'ตากแดดโรงเรือน 4 วัน คัดเกรด A/B/C และปัดเมล็ดตกเกรดเป็น Bulk เข้าคลัง',
     });
 
     const b2 = await startBatch(db, {
@@ -322,7 +408,15 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       processingExpense: 1500,
       notes: 'หมักช่วงฝนตก อุณหภูมิถังขึ้นช้า',
     });
+    await addFermentationLog(db, b2.id, {
+      logDate: '2026-11-08',
+      logTime: '08:30',
+      temperatureC: 40.2,
+      turned: true,
+      notes: 'พลิกเมล็ดรอบแรก อุณหภูมิขึ้นช้ากว่าปกติ',
+    });
     await completeBatch(db, b2.id, {
+      dryingStartedDate: '2026-11-11',
       completedDate: '2026-11-13',
       bulkLossKg: 16,
       gradeAKg: 31,
@@ -332,13 +426,20 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       notes: 'คัดแยกเมล็ดสีไม่สม่ำเสมอหลังตากแห้งปัดเป็นเกรด Bulk เข้าสต๊อก',
     });
 
-    await startBatch(db, {
+    const b3 = await startBatch(db, {
       startedDate: '2026-11-14',
       freshUsedKg: 310,
       wetPurchasedUsedKg: 0,
       wetBeanKg: 112,
       processingExpense: 950,
       notes: 'กำลังหมักวันที่ 2 ในลังไม้หมายเลข 3',
+    });
+    await addFermentationLog(db, b3.id, {
+      logDate: '2026-11-15',
+      logTime: '09:00',
+      temperatureC: 44.6,
+      turned: true,
+      notes: 'พลิกกลับกองรอบที่ 1 เมล็ดเริ่มเปลี่ยนสี',
     });
 
     await createSale(db, {
@@ -625,9 +726,46 @@ async function deletePurchase(db: D1Database, id: number): Promise<void> {
 
 async function listBatches(db: D1Database): Promise<ProcessingBatch[]> {
   const res = await db
-    .prepare('SELECT * FROM processing_batches ORDER BY status ASC, started_date DESC, id DESC')
+    .prepare(
+      `SELECT * FROM processing_batches
+       ORDER BY CASE status WHEN 'fermenting' THEN 1 WHEN 'drying' THEN 2 ELSE 3 END,
+                started_date DESC, id DESC`
+    )
     .all<ProcessingBatch>();
-  return res.results;
+
+  const logRes = await db
+    .prepare('SELECT * FROM fermentation_logs ORDER BY log_date ASC, log_time ASC, id ASC')
+    .all<Omit<FermentationLog, 'turned'> & { turned: number }>();
+
+  const logsMap = new Map<number, FermentationLog[]>();
+  for (const r of logRes.results) {
+    const arr = logsMap.get(r.batch_id) ?? [];
+    arr.push({ ...r, turned: Boolean(r.turned) });
+    logsMap.set(r.batch_id, arr);
+  }
+
+  return res.results.map((b) => ({
+    ...b,
+    drying_started_date: b.drying_started_date ?? null,
+    fermentation_logs: logsMap.get(b.id) ?? [],
+  }));
+}
+
+async function getBatchWithLogs(db: D1Database, batchId: number): Promise<ProcessingBatch> {
+  const batch = await db
+    .prepare('SELECT * FROM processing_batches WHERE id = ?')
+    .bind(batchId)
+    .first<ProcessingBatch>();
+  if (!batch) throw new Error('ไม่พบรอบการผลิตที่เลือก');
+  const logRes = await db
+    .prepare('SELECT * FROM fermentation_logs WHERE batch_id = ? ORDER BY log_date ASC, log_time ASC, id ASC')
+    .bind(batchId)
+    .all<Omit<FermentationLog, 'turned'> & { turned: number }>();
+  return {
+    ...batch,
+    drying_started_date: batch.drying_started_date ?? null,
+    fermentation_logs: logRes.results.map((l) => ({ ...l, turned: Boolean(l.turned) })),
+  };
 }
 
 async function listBatchGradeLots(db: D1Database): Promise<BatchGradeLot[]> {
@@ -768,17 +906,128 @@ async function startBatch(
     await db.batch(ledgerStmts);
   }
 
+  return getBatchWithLogs(db, Number(insertRes.meta.last_row_id));
+}
+
+async function addFermentationLog(
+  db: D1Database,
+  batchId: number,
+  input: {
+    logDate: string;
+    logTime?: string;
+    temperatureC: number;
+    turned: boolean;
+    notes?: string;
+  }
+): Promise<FermentationLog> {
+  const logDate = (input.logDate ?? '').trim();
+  const logTime = (input.logTime ?? '').trim();
+  const temperatureC = round2(Number(input.temperatureC));
+  const turned = input.turned ? 1 : 0;
+
+  if (!logDate) throw new Error('กรุณาระบุวันที่ตรวจวัดระหว่างหมัก');
+  if (!Number.isFinite(temperatureC) || temperatureC < 0 || temperatureC > 100) {
+    throw new Error('กรุณาระบุอุณหภูมิที่วัดได้ให้ถูกต้อง (0 - 100 °C)');
+  }
+
+  const batch = await db
+    .prepare('SELECT id, started_date FROM processing_batches WHERE id = ?')
+    .bind(batchId)
+    .first<{ id: number; started_date: string }>();
+  if (!batch) throw new Error('ไม่พบรอบการหมักที่เลือก');
+  if (logDate < batch.started_date) {
+    throw new Error('วันที่ตรวจวัดต้องไม่น้อยกว่าวันเริ่มหมัก');
+  }
+
+  const createdAt = nowIso();
+  const insertRes = await db
+    .prepare(
+      `INSERT INTO fermentation_logs (batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(batchId, logDate, logTime, temperatureC, turned, (input.notes ?? '').trim(), createdAt)
+    .run();
+
   const row = await db
-    .prepare('SELECT * FROM processing_batches WHERE id = ?')
+    .prepare('SELECT * FROM fermentation_logs WHERE id = ?')
     .bind(Number(insertRes.meta.last_row_id))
+    .first<Omit<FermentationLog, 'turned'> & { turned: number }>();
+  return { ...row!, turned: Boolean(row!.turned) };
+}
+
+async function deleteFermentationLog(db: D1Database, batchId: number, logId: number): Promise<void> {
+  const row = await db
+    .prepare('SELECT id FROM fermentation_logs WHERE id = ? AND batch_id = ?')
+    .bind(logId, batchId)
+    .first<{ id: number }>();
+  if (!row) throw new Error('ไม่พบรายการบันทึกอุณหภูมิและการพลิกเมล็ด');
+  await db.prepare('DELETE FROM fermentation_logs WHERE id = ? AND batch_id = ?').bind(logId, batchId).run();
+}
+
+async function startDryingBatch(
+  db: D1Database,
+  batchId: number,
+  input: {
+    dryingStartedDate: string;
+    extraExpense?: number;
+    notes?: string;
+  }
+): Promise<ProcessingBatch> {
+  const dryingStartedDate = (input.dryingStartedDate ?? '').trim();
+  const extraExpense = round2(Number(input.extraExpense ?? 0));
+
+  if (!dryingStartedDate) throw new Error('กรุณาระบุวันเริ่มตากแห้ง');
+  if (extraExpense < 0) throw new Error('ค่าใช้จ่ายเพิ่มเติมต้องไม่ติดลบ');
+
+  const batch = await db
+    .prepare('SELECT * FROM processing_batches WHERE id = ?')
+    .bind(batchId)
     .first<ProcessingBatch>();
-  return row!;
+  if (!batch) throw new Error('ไม่พบรอบการผลิตที่เลือก');
+  if (batch.status === 'completed') throw new Error('รอบการผลิตนี้เก็บเข้าคลังและคัดเกรดไปแล้ว');
+  if (dryingStartedDate < batch.started_date) {
+    throw new Error('วันเริ่มตากต้องไม่น้อยกว่าวันเริ่มหมัก');
+  }
+
+  const totalProcessingExpense = round2(batch.processing_expense + extraExpense);
+  const mergedNotes = [batch.notes, (input.notes ?? '').trim()].filter(Boolean).join(' · ');
+  const createdAt = nowIso();
+
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE processing_batches
+         SET drying_started_date = ?,
+             status = 'drying',
+             processing_expense = ?,
+             notes = ?
+         WHERE id = ?`
+      )
+      .bind(dryingStartedDate, totalProcessingExpense, mergedNotes, batchId),
+    db
+      .prepare(
+        `INSERT INTO stock_ledger (tx_date, tx_type, ref_code, title, counterparty, item_category, weight_delta_kg, amount_thb, notes, created_at)
+         VALUES (?, 'COMPLETE_DRYING', ?, ?, ?, 'กำลังตากแห้ง', 0, ?, ?, ?)`
+      )
+      .bind(
+        dryingStartedDate,
+        batch.batch_code,
+        'นำเมล็ดหมักออกตากแห้ง',
+        batch.batch_code,
+        extraExpense > 0 ? -extraExpense : 0,
+        (input.notes ?? '').trim() || `เริ่มตากเมล็ด ${batch.wet_bean_kg} กก.`,
+        createdAt
+      ),
+  ]);
+
+  return getBatchWithLogs(db, batchId);
 }
 
 async function completeBatch(
   db: D1Database,
   batchId: number,
   input: {
+    dryingStartedDate?: string;
     completedDate: string;
     bulkLossKg: number;
     gradeAKg: number;
@@ -795,7 +1044,7 @@ async function completeBatch(
   const extraExpense = round2(Number(input.extraExpense ?? 0));
   const driedTotalKg = round2(gradeAKg + gradeBKg + gradeCKg + gradeBulkKg);
 
-  if (!input.completedDate) throw new Error('กรุณาระบุวันที่ตากแห้งและคัดเกรดเสร็จ');
+  if (!input.completedDate) throw new Error('กรุณาระบุวันเก็บผลผลิต (ตากแห้งและคัดเกรดเสร็จ)');
   if (gradeBulkKg < 0 || gradeAKg < 0 || gradeBKg < 0 || gradeCKg < 0 || extraExpense < 0) {
     throw new Error('ค่าน้ำหนักและค่าใช้จ่ายต้องไม่ติดลบ');
   }
@@ -809,6 +1058,17 @@ async function completeBatch(
     .first<ProcessingBatch>();
   if (!batch) throw new Error('ไม่พบรอบการหมักที่เลือก');
   if (batch.status === 'completed') throw new Error('รอบการผลิตนี้ปิดยอดและคัดเกรดไปแล้ว');
+  if (input.completedDate < batch.started_date) {
+    throw new Error('วันเก็บต้องไม่น้อยกว่าวันเริ่มหมัก');
+  }
+
+  const finalDryingDate = (input.dryingStartedDate ?? '').trim() || batch.drying_started_date || null;
+  if (finalDryingDate && finalDryingDate < batch.started_date) {
+    throw new Error('วันเริ่มตากต้องไม่น้อยกว่าวันเริ่มหมัก');
+  }
+  if (finalDryingDate && input.completedDate < finalDryingDate) {
+    throw new Error('วันเก็บต้องไม่น้อยกว่าวันเริ่มตาก');
+  }
 
   const totalProcessingExpense = round2(batch.processing_expense + extraExpense);
   const totalBatchCost = round2(
@@ -823,7 +1083,8 @@ async function completeBatch(
     db
       .prepare(
         `UPDATE processing_batches
-         SET completed_date = ?,
+         SET drying_started_date = ?,
+             completed_date = ?,
              status = 'completed',
              processing_expense = ?,
              bulk_loss_kg = ?,
@@ -837,6 +1098,7 @@ async function completeBatch(
          WHERE id = ?`
       )
       .bind(
+        finalDryingDate,
         input.completedDate,
         totalProcessingExpense,
         gradeBulkKg,
@@ -877,8 +1139,8 @@ async function completeBatch(
             g.grade === 'BULK' ? 'BULK_LOSS' : 'COMPLETE_DRYING',
             batch.batch_code,
             g.grade === 'BULK'
-              ? `คัดเกรดหลังตากแห้ง -> ปัดเป็นเกรด Bulk เข้าสต๊อก (ทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`
-              : `ตากแห้ง & คัดเกรดเข้าคลัง (ต้นทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`,
+              ? `เก็บผลผลิตหลังตากแห้ง -> ปัดเป็นเกรด Bulk เข้าสต๊อก (ทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`
+              : `เก็บผลผลิตหลังตากแห้ง & คัดเกรดเข้าคลัง (ต้นทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`,
             batch.batch_code,
             g.label,
             g.kg,
@@ -891,11 +1153,7 @@ async function completeBatch(
   }
 
   await db.batch(stmts);
-  const updated = await db
-    .prepare('SELECT * FROM processing_batches WHERE id = ?')
-    .bind(batchId)
-    .first<ProcessingBatch>();
-  return updated!;
+  return getBatchWithLogs(db, batchId);
 }
 
 async function listSales(db: D1Database): Promise<SalesDispatch[]> {
@@ -1127,7 +1385,7 @@ async function getDashboardSummary(db: D1Database): Promise<DashboardSummary> {
       `SELECT COUNT(*) as cnt,
               COALESCE(SUM(wet_bean_kg), 0) as wet_kg,
               COALESCE(SUM(fresh_cost_allocated + wet_cost_allocated + processing_expense), 0) as cost_val
-       FROM processing_batches WHERE status = 'fermenting'`
+       FROM processing_batches WHERE status IN ('fermenting', 'drying')`
     )
     .first<{ cnt: number; wet_kg: number; cost_val: number }>();
 
@@ -1239,6 +1497,7 @@ async function getDashboardSummary(db: D1Database): Promise<DashboardSummary> {
       id: b.id,
       batch_code: b.batch_code,
       started_date: b.started_date,
+      drying_started_date: b.drying_started_date ?? null,
       completed_date: b.completed_date,
       status: b.status,
       fresh_used_kg: b.fresh_used_kg,
@@ -1306,6 +1565,7 @@ async function resetAllData(db: D1Database, options?: { keepFarmers?: boolean })
     db.prepare('DELETE FROM stock_ledger'),
     db.prepare('DELETE FROM sales_dispatches'),
     db.prepare('DELETE FROM batch_grade_stock'),
+    db.prepare('DELETE FROM fermentation_logs'),
     db.prepare('DELETE FROM processing_batches'),
     db.prepare('DELETE FROM fresh_purchases'),
   ];
@@ -1394,9 +1654,35 @@ export default {
         };
         return json(await startBatch(env.DB, body), 201);
       }
+      const batchLogCreateMatch = pathname.match(/^\/api\/batches\/(\d+)\/logs$/);
+      if (batchLogCreateMatch && method === 'POST') {
+        const body = (await request.json()) as {
+          logDate: string;
+          logTime?: string;
+          temperatureC: number;
+          turned: boolean;
+          notes?: string;
+        };
+        return json(await addFermentationLog(env.DB, Number(batchLogCreateMatch[1]), body), 201);
+      }
+      const batchLogDeleteMatch = pathname.match(/^\/api\/batches\/(\d+)\/logs\/(\d+)$/);
+      if (batchLogDeleteMatch && method === 'DELETE') {
+        await deleteFermentationLog(env.DB, Number(batchLogDeleteMatch[1]), Number(batchLogDeleteMatch[2]));
+        return json({ ok: true });
+      }
+      const batchStartDryingMatch = pathname.match(/^\/api\/batches\/(\d+)\/start-drying$/);
+      if (batchStartDryingMatch && method === 'POST') {
+        const body = (await request.json()) as {
+          dryingStartedDate: string;
+          extraExpense?: number;
+          notes?: string;
+        };
+        return json(await startDryingBatch(env.DB, Number(batchStartDryingMatch[1]), body));
+      }
       const batchCompleteMatch = pathname.match(/^\/api\/batches\/(\d+)\/complete$/);
       if (batchCompleteMatch && method === 'POST') {
         const body = (await request.json()) as {
+          dryingStartedDate?: string;
           completedDate: string;
           bulkLossKg: number;
           gradeAKg: number;

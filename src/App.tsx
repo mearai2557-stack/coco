@@ -11,6 +11,7 @@ import type {
   CocoaGrade,
   DashboardSummary,
   Farmer,
+  FermentationLog,
   FreshPurchase,
   ProcessingBatch,
   RawMaterialType,
@@ -160,9 +161,66 @@ export default function App() {
     }
   };
 
+  const handleAddFermentationLog = async (
+    batchId: number,
+    data: {
+      logDate: string;
+      logTime: string;
+      temperatureC: number;
+      turned: boolean;
+      notes: string;
+    }
+  ) => {
+    try {
+      await apiJson<FermentationLog>(`/api/batches/${batchId}/logs`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+      await loadAllData();
+      showToast('success', 'บันทึกอุณหภูมิและการพลิกเมล็ดระหว่างหมักเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast('error', (err as Error).message);
+      throw err;
+    }
+  };
+
+  const handleDeleteFermentationLog = async (batchId: number, logId: number) => {
+    try {
+      await apiJson<{ ok: boolean }>(`/api/batches/${batchId}/logs/${logId}`, {
+        method: 'DELETE',
+      });
+      await loadAllData();
+      showToast('success', 'ลบบันทึกการตรวจวัดระหว่างหมักแล้ว');
+    } catch (err) {
+      showToast('error', (err as Error).message);
+    }
+  };
+
+  const handleStartDrying = async (
+    batchId: number,
+    data: {
+      dryingStartedDate: string;
+      extraExpense: number;
+      notes: string;
+    }
+  ) => {
+    try {
+      const updated = await apiJson<ProcessingBatch>(`/api/batches/${batchId}/start-drying`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+      await loadAllData();
+      showToast('success', `บันทึกวันเริ่มตากแห้งรอบ ${updated.batch_code} เรียบร้อยแล้ว`);
+    } catch (err) {
+      showToast('error', (err as Error).message);
+      throw err;
+    }
+  };
+
   const handleCompleteBatch = async (
     batchId: number,
     data: {
+      dryingStartedDate?: string;
       completedDate: string;
       bulkLossKg: number;
       gradeAKg: number;
@@ -178,7 +236,7 @@ export default function App() {
         body: JSON.stringify(data),
       });
       await loadAllData();
-      showToast('success', `ปิดรอบ ${updated.batch_code} และนำเข้าสต๊อกเกรด A / B / C / Bulk เรียบร้อยแล้ว`);
+      showToast('success', `บันทึกวันเก็บ ${updated.batch_code} และนำเข้าสต๊อก A / B / C / Bulk เรียบร้อยแล้ว`);
     } catch (err) {
       showToast('error', (err as Error).message);
       throw err;
@@ -310,6 +368,9 @@ export default function App() {
               batches={batches}
               summary={summary}
               onStartBatch={handleStartBatch}
+              onAddFermentationLog={handleAddFermentationLog}
+              onDeleteFermentationLog={handleDeleteFermentationLog}
+              onStartDrying={handleStartDrying}
               onCompleteBatch={handleCompleteBatch}
             />
           )}

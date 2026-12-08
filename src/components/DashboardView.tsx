@@ -10,10 +10,11 @@ interface DashboardViewProps {
 }
 
 export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
-  const [batchFilter, setBatchFilter] = useState<'all' | 'completed' | 'fermenting'>('all');
+  const [batchFilter, setBatchFilter] = useState<'all' | 'completed' | 'in_progress'>('all');
 
   const filteredBatches = summary.batch_analytics.filter((b) => {
     if (batchFilter === 'all') return true;
+    if (batchFilter === 'in_progress') return b.status === 'fermenting' || b.status === 'drying';
     return b.status === batchFilter;
   });
 
@@ -40,8 +41,9 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
       'cacaoflow-batch-pnl-report.csv',
       [
         'รหัสรอบ',
-        'วันที่เริ่ม',
-        'วันที่เสร็จ',
+        'วันเริ่มหมัก',
+        'วันเริ่มตาก',
+        'วันเก็บ',
         'สถานะ',
         'ผลสดที่ใช้ (กก.)',
         'เมล็ดสดรับซื้อที่ใช้ (กก.)',
@@ -60,8 +62,9 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
       summary.batch_analytics.map((b) => [
         b.batch_code,
         b.started_date,
+        b.drying_started_date ?? '-',
         b.completed_date ?? '-',
-        b.status === 'completed' ? 'เสร็จสิ้น' : 'กำลังหมัก',
+        b.status === 'completed' ? 'เก็บเข้าคลังแล้ว' : b.status === 'drying' ? 'กำลังตาก' : 'กำลังหมัก',
         b.fresh_used_kg,
         b.wet_purchased_used_kg,
         b.wet_bean_kg,
@@ -175,14 +178,14 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
             className="text-left p-4 rounded-lg bg-[#FAFAF8] border border-[#E5E5E0] hover:border-[#9A4A18]/50 transition-colors flex flex-col justify-between"
           >
             <div className="flex items-center justify-between text-xs text-[#57534E]">
-              <span>2. กำลังหมัก / เตรียมตาก</span>
+              <span>2. กำลังหมัก / ตากแห้ง</span>
               <ArrowRight className="w-3.5 h-3.5 text-[#78716C]" />
             </div>
             <div className="mt-2 text-xl font-bold font-mono tabular-nums text-[#B45309]">
               {formatKg(summary.fermenting_wet_kg)}
             </div>
             <div className="mt-1 text-xs text-[#78716C] font-mono tabular-nums">
-              {summary.fermenting_batch_count} รอบกำลังหมัก · ทุน {formatThb(summary.fermenting_cost_value)}
+              {summary.fermenting_batch_count} รอบหมัก/ตาก · ทุน {formatThb(summary.fermenting_cost_value)}
             </div>
           </button>
 
@@ -300,8 +303,8 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
               {(
                 [
                   { id: 'all', label: 'ทุกรอบ' },
-                  { id: 'completed', label: 'คัดเกรดแล้ว' },
-                  { id: 'fermenting', label: 'กำลังหมัก' },
+                  { id: 'completed', label: 'เก็บเข้าคลังแล้ว' },
+                  { id: 'in_progress', label: 'กำลังหมัก / ตาก' },
                 ] as const
               ).map((tab) => (
                 <button
@@ -359,18 +362,30 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
                   return (
                     <tr key={b.id} className="hover:bg-[#FAFAF8] transition-colors">
                       <td className="py-3.5 px-4">
-                        <div className="font-mono font-semibold text-xs text-[#1C1917]">
-                          {b.batch_code}
-                        </div>
-                        <div className="text-xs text-[#78716C] mt-0.5">
-                          {formatDateThai(b.started_date)} ·{' '}
-                          <span
-                            className={
-                              b.status === 'completed' ? 'text-[#15803D] font-medium' : 'text-[#B45309] font-medium'
-                            }
-                          >
-                            {b.status === 'completed' ? 'ตากแห้งแล้ว' : 'กำลังหมัก'}
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-xs text-[#1C1917]">
+                            {b.batch_code}
                           </span>
+                          <span
+                            className={`text-xs font-medium ${
+                              b.status === 'completed'
+                                ? 'text-[#15803D]'
+                                : b.status === 'drying'
+                                ? 'text-[#9A4A18]'
+                                : 'text-[#B45309]'
+                            }`}
+                          >
+                            {b.status === 'completed'
+                              ? 'เก็บเข้าคลังแล้ว'
+                              : b.status === 'drying'
+                              ? 'กำลังตาก'
+                              : 'กำลังหมัก'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#78716C] mt-0.5 tabular-nums">
+                          เริ่มหมัก {formatDateThai(b.started_date)} · เริ่มตาก{' '}
+                          {b.drying_started_date ? formatDateThai(b.drying_started_date) : '-'} · เก็บ{' '}
+                          {b.completed_date ? formatDateThai(b.completed_date) : '-'}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums">
@@ -415,7 +430,9 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
                             <div className="text-xs text-[#78716C]">ทุน {formatThb(b.remaining_stock_value)}</div>
                           </>
                         ) : (
-                          <span className="text-xs text-[#B45309]">กำลังหมัก</span>
+                          <span className="text-xs text-[#B45309]">
+                            {b.status === 'drying' ? 'กำลังตากแห้ง' : 'กำลังหมัก'}
+                          </span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold">
@@ -449,10 +466,20 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="font-mono font-semibold text-sm text-[#1C1917]">{b.batch_code}</div>
-                    <div className="text-xs text-[#78716C]">
-                      {formatDateThai(b.started_date)} ·{' '}
-                      <span className={b.status === 'completed' ? 'text-[#15803D]' : 'text-[#B45309]'}>
-                        {b.status === 'completed' ? 'ตากแห้งแล้ว' : 'กำลังหมัก'}
+                    <div className="text-xs text-[#78716C] tabular-nums">
+                      เริ่มหมัก {formatDateThai(b.started_date)} · เริ่มตาก{' '}
+                      {b.drying_started_date ? formatDateThai(b.drying_started_date) : '-'} · เก็บ{' '}
+                      {b.completed_date ? formatDateThai(b.completed_date) : '-'}
+                      <span
+                        className={`ml-1.5 font-medium ${
+                          b.status === 'completed'
+                            ? 'text-[#15803D]'
+                            : b.status === 'drying'
+                            ? 'text-[#9A4A18]'
+                            : 'text-[#B45309]'
+                        }`}
+                      >
+                        · {b.status === 'completed' ? 'เก็บเข้าคลังแล้ว' : b.status === 'drying' ? 'กำลังตาก' : 'กำลังหมัก'}
                       </span>
                     </div>
                   </div>

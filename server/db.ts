@@ -9,6 +9,7 @@ import type {
   CocoaGrade,
   DashboardSummary,
   Farmer,
+  FermentationLog,
   FreshPurchase,
   GradeStockSummary,
   ProcessingBatch,
@@ -84,6 +85,72 @@ function upgradeExistingSchemaIfNeeded(): void {
   }
   if (!hasColumn('processing_batches', 'wet_cost_allocated')) {
     db.exec('ALTER TABLE processing_batches ADD COLUMN wet_cost_allocated REAL NOT NULL DEFAULT 0');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fermentation_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_id INTEGER NOT NULL,
+      log_date TEXT NOT NULL,
+      log_time TEXT NOT NULL DEFAULT '',
+      temperature_c REAL NOT NULL,
+      turned INTEGER NOT NULL DEFAULT 0 CHECK (turned IN (0, 1)),
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id);
+  `);
+
+  const pbRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='processing_batches'")
+    .get() as { sql: string } | undefined;
+
+  if (pbRow && (!pbRow.sql.includes("'drying'") || !hasColumn('processing_batches', 'drying_started_date'))) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    withTransaction(() => {
+      db.exec(`
+        CREATE TABLE processing_batches_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          batch_code TEXT NOT NULL UNIQUE,
+          started_date TEXT NOT NULL,
+          drying_started_date TEXT,
+          completed_date TEXT,
+          status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
+          fresh_used_kg REAL NOT NULL DEFAULT 0,
+          fresh_cost_allocated REAL NOT NULL DEFAULT 0,
+          wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
+          wet_cost_allocated REAL NOT NULL DEFAULT 0,
+          wet_bean_kg REAL NOT NULL,
+          processing_expense REAL NOT NULL DEFAULT 0,
+          bulk_loss_kg REAL NOT NULL DEFAULT 0,
+          bulk_loss_value REAL NOT NULL DEFAULT 0,
+          grade_a_kg REAL NOT NULL DEFAULT 0,
+          grade_b_kg REAL NOT NULL DEFAULT 0,
+          grade_c_kg REAL NOT NULL DEFAULT 0,
+          dried_total_kg REAL NOT NULL DEFAULT 0,
+          cost_per_dried_kg REAL NOT NULL DEFAULT 0,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO processing_batches_new (
+          id, batch_code, started_date, drying_started_date, completed_date, status,
+          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+        )
+        SELECT
+          id, batch_code, started_date, NULL, completed_date, status,
+          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+        FROM processing_batches;
+        DROP TABLE processing_batches;
+        ALTER TABLE processing_batches_new RENAME TO processing_batches;
+        CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status);
+      `);
+    });
+    db.exec('PRAGMA foreign_keys = ON;');
   }
 
   const bgsRow = db
@@ -260,14 +327,33 @@ function seedInitialDataIfEmpty(): void {
     processingExpense: 1800,
     notes: 'ถังหมักไม้ 1-2 หมัก 6 วัน พลิกกลับทุก 48 ชม.',
   });
+  addFermentationLog(b1.id, {
+    logDate: '2026-10-30',
+    logTime: '09:00',
+    temperatureC: 42.5,
+    turned: true,
+    notes: 'พลิกกลับกองครั้งที่ 1 อุณหภูมิเริ่มขึ้นดี',
+  });
+  addFermentationLog(b1.id, {
+    logDate: '2026-11-01',
+    logTime: '09:00',
+    temperatureC: 47.8,
+    turned: true,
+    notes: 'พลิกกลับกองครั้งที่ 2 กลิ่นหอมผลไม้หมัก',
+  });
+  startDryingBatch(b1.id, {
+    dryingStartedDate: '2026-11-03',
+    notes: 'นำขึ้นลานตากแดดโรงเรือน',
+  });
   completeBatch(b1.id, {
+    dryingStartedDate: '2026-11-03',
     completedDate: '2026-11-06',
     bulkLossKg: 6,
     gradeAKg: 52,
     gradeBKg: 19,
     gradeCKg: 8,
     extraExpense: 400,
-    notes: 'ตากแดดโรงเรือน 6 วัน คัดเกรด A/B/C และปัดเมล็ดตกเกรดเป็น Bulk เข้าคลัง',
+    notes: 'ตากแดดโรงเรือน 4 วัน คัดเกรด A/B/C และปัดเมล็ดตกเกรดเป็น Bulk เข้าคลัง',
   });
 
   const b2 = startBatch({
@@ -278,7 +364,15 @@ function seedInitialDataIfEmpty(): void {
     processingExpense: 1500,
     notes: 'หมักช่วงฝนตก อุณหภูมิถังขึ้นช้า',
   });
+  addFermentationLog(b2.id, {
+    logDate: '2026-11-08',
+    logTime: '08:30',
+    temperatureC: 40.2,
+    turned: true,
+    notes: 'พลิกเมล็ดรอบแรก อุณหภูมิขึ้นช้ากว่าปกติ',
+  });
   completeBatch(b2.id, {
+    dryingStartedDate: '2026-11-11',
     completedDate: '2026-11-13',
     bulkLossKg: 16,
     gradeAKg: 31,
@@ -288,13 +382,20 @@ function seedInitialDataIfEmpty(): void {
     notes: 'คัดแยกเมล็ดสีไม่สม่ำเสมอหลังตากแห้งปัดเป็นเกรด Bulk เข้าสต๊อก',
   });
 
-  startBatch({
+  const b3 = startBatch({
     startedDate: '2026-11-14',
     freshUsedKg: 310,
     wetPurchasedUsedKg: 0,
     wetBeanKg: 112,
     processingExpense: 950,
     notes: 'กำลังหมักวันที่ 2 ในลังไม้หมายเลข 3',
+  });
+  addFermentationLog(b3.id, {
+    logDate: '2026-11-15',
+    logTime: '09:00',
+    temperatureC: 44.6,
+    turned: true,
+    notes: 'พลิกกลับกองรอบที่ 1 เมล็ดเริ่มเปลี่ยนสี',
   });
 
   createSale({
@@ -522,9 +623,45 @@ export function deletePurchase(id: number): void {
 }
 
 export function listBatches(): ProcessingBatch[] {
-  return db
-    .prepare('SELECT * FROM processing_batches ORDER BY status ASC, started_date DESC, id DESC')
+  const rows = db
+    .prepare(
+      `SELECT * FROM processing_batches
+       ORDER BY CASE status WHEN 'fermenting' THEN 1 WHEN 'drying' THEN 2 ELSE 3 END,
+                started_date DESC, id DESC`
+    )
     .all() as unknown as ProcessingBatch[];
+
+  const logRows = db
+    .prepare('SELECT * FROM fermentation_logs ORDER BY log_date ASC, log_time ASC, id ASC')
+    .all() as Array<Omit<FermentationLog, 'turned'> & { turned: number }>;
+
+  const logsMap = new Map<number, FermentationLog[]>();
+  for (const r of logRows) {
+    const arr = logsMap.get(r.batch_id) ?? [];
+    arr.push({ ...r, turned: Boolean(r.turned) });
+    logsMap.set(r.batch_id, arr);
+  }
+
+  return rows.map((b) => ({
+    ...b,
+    drying_started_date: b.drying_started_date ?? null,
+    fermentation_logs: logsMap.get(b.id) ?? [],
+  }));
+}
+
+function getBatchWithLogs(batchId: number): ProcessingBatch {
+  const batch = db.prepare('SELECT * FROM processing_batches WHERE id = ?').get(batchId) as
+    | ProcessingBatch
+    | undefined;
+  if (!batch) throw new Error('ไม่พบรอบการผลิตที่เลือก');
+  const logs = db
+    .prepare('SELECT * FROM fermentation_logs WHERE batch_id = ? ORDER BY log_date ASC, log_time ASC, id ASC')
+    .all(batchId) as Array<Omit<FermentationLog, 'turned'> & { turned: number }>;
+  return {
+    ...batch,
+    drying_started_date: batch.drying_started_date ?? null,
+    fermentation_logs: logs.map((l) => ({ ...l, turned: Boolean(l.turned) })),
+  };
 }
 
 export function listBatchGradeLots(): BatchGradeLot[] {
@@ -647,15 +784,118 @@ export function startBatch(input: {
       );
     }
 
-    return db
-      .prepare('SELECT * FROM processing_batches WHERE id = ?')
-      .get(Number(res.lastInsertRowid)) as unknown as ProcessingBatch;
+    return getBatchWithLogs(Number(res.lastInsertRowid));
+  });
+}
+
+export function addFermentationLog(
+  batchId: number,
+  input: {
+    logDate: string;
+    logTime?: string;
+    temperatureC: number;
+    turned: boolean;
+    notes?: string;
+  }
+): FermentationLog {
+  const logDate = (input.logDate ?? '').trim();
+  const logTime = (input.logTime ?? '').trim();
+  const temperatureC = round2(Number(input.temperatureC));
+  const turned = input.turned ? 1 : 0;
+
+  if (!logDate) throw new Error('กรุณาระบุวันที่ตรวจวัดระหว่างหมัก');
+  if (!Number.isFinite(temperatureC) || temperatureC < 0 || temperatureC > 100) {
+    throw new Error('กรุณาระบุอุณหภูมิที่วัดได้ให้ถูกต้อง (0 - 100 °C)');
+  }
+
+  const batch = db.prepare('SELECT id, started_date FROM processing_batches WHERE id = ?').get(batchId) as
+    | { id: number; started_date: string }
+    | undefined;
+  if (!batch) throw new Error('ไม่พบรอบการหมักที่เลือก');
+  if (logDate < batch.started_date) {
+    throw new Error('วันที่ตรวจวัดต้องไม่น้อยกว่าวันเริ่มหมัก');
+  }
+
+  const createdAt = nowIso();
+  const res = db
+    .prepare(
+      `INSERT INTO fermentation_logs (batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(batchId, logDate, logTime, temperatureC, turned, (input.notes ?? '').trim(), createdAt);
+
+  const row = db
+    .prepare('SELECT * FROM fermentation_logs WHERE id = ?')
+    .get(Number(res.lastInsertRowid)) as unknown as Omit<FermentationLog, 'turned'> & { turned: number };
+  return { ...row, turned: Boolean(row.turned) };
+}
+
+export function deleteFermentationLog(batchId: number, logId: number): void {
+  const row = db
+    .prepare('SELECT id FROM fermentation_logs WHERE id = ? AND batch_id = ?')
+    .get(logId, batchId) as { id: number } | undefined;
+  if (!row) throw new Error('ไม่พบรายการบันทึกอุณหภูมิและการพลิกเมล็ด');
+  db.prepare('DELETE FROM fermentation_logs WHERE id = ? AND batch_id = ?').run(logId, batchId);
+}
+
+export function startDryingBatch(
+  batchId: number,
+  input: {
+    dryingStartedDate: string;
+    extraExpense?: number;
+    notes?: string;
+  }
+): ProcessingBatch {
+  const dryingStartedDate = (input.dryingStartedDate ?? '').trim();
+  const extraExpense = round2(Number(input.extraExpense ?? 0));
+
+  if (!dryingStartedDate) throw new Error('กรุณาระบุวันเริ่มตากแห้ง');
+  if (extraExpense < 0) throw new Error('ค่าใช้จ่ายเพิ่มเติมต้องไม่ติดลบ');
+
+  return withTransaction(() => {
+    const batch = db.prepare('SELECT * FROM processing_batches WHERE id = ?').get(batchId) as
+      | ProcessingBatch
+      | undefined;
+    if (!batch) throw new Error('ไม่พบรอบการผลิตที่เลือก');
+    if (batch.status === 'completed') throw new Error('รอบการผลิตนี้เก็บเข้าคลังและคัดเกรดไปแล้ว');
+    if (dryingStartedDate < batch.started_date) {
+      throw new Error('วันเริ่มตากต้องไม่น้อยกว่าวันเริ่มหมัก');
+    }
+
+    const totalProcessingExpense = round2(batch.processing_expense + extraExpense);
+    const mergedNotes = [batch.notes, (input.notes ?? '').trim()].filter(Boolean).join(' · ');
+    const createdAt = nowIso();
+
+    db.prepare(
+      `UPDATE processing_batches
+       SET drying_started_date = ?,
+           status = 'drying',
+           processing_expense = ?,
+           notes = ?
+       WHERE id = ?`
+    ).run(dryingStartedDate, totalProcessingExpense, mergedNotes, batchId);
+
+    db.prepare(
+      `INSERT INTO stock_ledger (tx_date, tx_type, ref_code, title, counterparty, item_category, weight_delta_kg, amount_thb, notes, created_at)
+       VALUES (?, 'COMPLETE_DRYING', ?, ?, ?, 'กำลังตากแห้ง', 0, ?, ?, ?)`
+    ).run(
+      dryingStartedDate,
+      batch.batch_code,
+      'นำเมล็ดหมักออกตากแห้ง',
+      batch.batch_code,
+      extraExpense > 0 ? -extraExpense : 0,
+      (input.notes ?? '').trim() || `เริ่มตากเมล็ด ${batch.wet_bean_kg} กก.`,
+      createdAt
+    );
+
+    return getBatchWithLogs(batchId);
   });
 }
 
 export function completeBatch(
   batchId: number,
   input: {
+    dryingStartedDate?: string;
     completedDate: string;
     bulkLossKg: number;
     gradeAKg: number;
@@ -672,7 +912,7 @@ export function completeBatch(
   const extraExpense = round2(Number(input.extraExpense ?? 0));
   const driedTotalKg = round2(gradeAKg + gradeBKg + gradeCKg + gradeBulkKg);
 
-  if (!input.completedDate) throw new Error('กรุณาระบุวันที่ตากแห้งและคัดเกรดเสร็จ');
+  if (!input.completedDate) throw new Error('กรุณาระบุวันเก็บผลผลิต (ตากแห้งและคัดเกรดเสร็จ)');
   if (gradeBulkKg < 0 || gradeAKg < 0 || gradeBKg < 0 || gradeCKg < 0 || extraExpense < 0) {
     throw new Error('ค่าน้ำหนักและค่าใช้จ่ายต้องไม่ติดลบ');
   }
@@ -686,6 +926,17 @@ export function completeBatch(
       | undefined;
     if (!batch) throw new Error('ไม่พบรอบการหมักที่เลือก');
     if (batch.status === 'completed') throw new Error('รอบการผลิตนี้ปิดยอดและคัดเกรดไปแล้ว');
+    if (input.completedDate < batch.started_date) {
+      throw new Error('วันเก็บต้องไม่น้อยกว่าวันเริ่มหมัก');
+    }
+
+    const finalDryingDate = (input.dryingStartedDate ?? '').trim() || batch.drying_started_date || null;
+    if (finalDryingDate && finalDryingDate < batch.started_date) {
+      throw new Error('วันเริ่มตากต้องไม่น้อยกว่าวันเริ่มหมัก');
+    }
+    if (finalDryingDate && input.completedDate < finalDryingDate) {
+      throw new Error('วันเก็บต้องไม่น้อยกว่าวันเริ่มตาก');
+    }
 
     const totalProcessingExpense = round2(batch.processing_expense + extraExpense);
     const totalBatchCost = round2(
@@ -700,7 +951,8 @@ export function completeBatch(
 
     db.prepare(
       `UPDATE processing_batches
-       SET completed_date = ?,
+       SET drying_started_date = ?,
+           completed_date = ?,
            status = 'completed',
            processing_expense = ?,
            bulk_loss_kg = ?,
@@ -713,6 +965,7 @@ export function completeBatch(
            notes = ?
        WHERE id = ?`
     ).run(
+      finalDryingDate,
       input.completedDate,
       totalProcessingExpense,
       gradeBulkKg,
@@ -748,8 +1001,8 @@ export function completeBatch(
           g.grade === 'BULK' ? 'BULK_LOSS' : 'COMPLETE_DRYING',
           batch.batch_code,
           g.grade === 'BULK'
-            ? `คัดเกรดหลังตากแห้ง -> ปัดเป็นเกรด Bulk เข้าสต๊อก (ทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`
-            : `ตากแห้ง & คัดเกรดเข้าคลัง (ต้นทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`,
+            ? `เก็บผลผลิตหลังตากแห้ง -> ปัดเป็นเกรด Bulk เข้าสต๊อก (ทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`
+            : `เก็บผลผลิตหลังตากแห้ง & คัดเกรดเข้าคลัง (ต้นทุน ${costPerDriedKg.toLocaleString('th-TH')} ฿/กก.)`,
           batch.batch_code,
           g.label,
           g.kg,
@@ -760,7 +1013,7 @@ export function completeBatch(
       }
     }
 
-    return db.prepare('SELECT * FROM processing_batches WHERE id = ?').get(batchId) as unknown as ProcessingBatch;
+    return getBatchWithLogs(batchId);
   });
 }
 
@@ -979,7 +1232,7 @@ export function getDashboardSummary(): DashboardSummary {
       `SELECT COUNT(*) as cnt,
               COALESCE(SUM(wet_bean_kg), 0) as wet_kg,
               COALESCE(SUM(fresh_cost_allocated + wet_cost_allocated + processing_expense), 0) as cost_val
-       FROM processing_batches WHERE status = 'fermenting'`
+       FROM processing_batches WHERE status IN ('fermenting', 'drying')`
     )
     .get() as { cnt: number; wet_kg: number; cost_val: number };
 
@@ -1091,6 +1344,7 @@ export function getDashboardSummary(): DashboardSummary {
       id: b.id,
       batch_code: b.batch_code,
       started_date: b.started_date,
+      drying_started_date: b.drying_started_date ?? null,
       completed_date: b.completed_date,
       status: b.status,
       fresh_used_kg: b.fresh_used_kg,
@@ -1162,6 +1416,7 @@ export function resetAllData(options?: { keepFarmers?: boolean }): void {
       DELETE FROM stock_ledger;
       DELETE FROM sales_dispatches;
       DELETE FROM batch_grade_stock;
+      DELETE FROM fermentation_logs;
       DELETE FROM processing_batches;
       DELETE FROM fresh_purchases;
     `);

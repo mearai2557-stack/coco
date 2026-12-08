@@ -40,8 +40,9 @@ CREATE TABLE IF NOT EXISTS processing_batches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   batch_code TEXT NOT NULL UNIQUE,
   started_date TEXT NOT NULL,
+  drying_started_date TEXT,
   completed_date TEXT,
-  status TEXT NOT NULL CHECK (status IN ('fermenting', 'completed')),
+  status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
   fresh_used_kg REAL NOT NULL DEFAULT 0,
   fresh_cost_allocated REAL NOT NULL DEFAULT 0,
   wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
@@ -57,6 +58,18 @@ CREATE TABLE IF NOT EXISTS processing_batches (
   cost_per_dried_kg REAL NOT NULL DEFAULT 0,
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fermentation_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id INTEGER NOT NULL,
+  log_date TEXT NOT NULL,
+  log_time TEXT NOT NULL DEFAULT '',
+  temperature_c REAL NOT NULL,
+  turned INTEGER NOT NULL DEFAULT 0 CHECK (turned IN (0, 1)),
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
 );
 
 CREATE TABLE IF NOT EXISTS batch_grade_stock (
@@ -101,5 +114,6 @@ CREATE TABLE IF NOT EXISTS stock_ledger (
 
 CREATE INDEX IF NOT EXISTS idx_purchases_date ON fresh_purchases(scheduled_date);
 CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status);
+CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id);
 CREATE INDEX IF NOT EXISTS idx_sales_date ON sales_dispatches(dispatch_date);
 CREATE INDEX IF NOT EXISTS idx_ledger_date ON stock_ledger(tx_date, id);

@@ -38,12 +38,26 @@ export interface FreshPurchase {
   created_at: string;
 }
 
+export type ProcessingBatchStatus = 'fermenting' | 'drying' | 'completed';
+
+export interface FermentationLog {
+  id: number;
+  batch_id: number;
+  log_date: string;
+  log_time: string;
+  temperature_c: number;
+  turned: boolean;
+  notes: string;
+  created_at: string;
+}
+
 export interface ProcessingBatch {
   id: number;
   batch_code: string;
   started_date: string;
+  drying_started_date: string | null;
   completed_date: string | null;
-  status: 'fermenting' | 'completed';
+  status: ProcessingBatchStatus;
   fresh_used_kg: number;
   fresh_cost_allocated: number;
   wet_purchased_used_kg: number;
@@ -59,6 +73,7 @@ export interface ProcessingBatch {
   cost_per_dried_kg: number;
   notes: string;
   created_at: string;
+  fermentation_logs?: FermentationLog[];
 }
 
 export interface BatchGradeLot {
@@ -122,8 +137,9 @@ export interface BatchAnalyticsRow {
   id: number;
   batch_code: string;
   started_date: string;
+  drying_started_date: string | null;
   completed_date: string | null;
-  status: 'fermenting' | 'completed';
+  status: ProcessingBatchStatus;
   fresh_used_kg: number;
   wet_purchased_used_kg: number;
   wet_bean_kg: number;
