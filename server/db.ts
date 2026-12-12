@@ -102,65 +102,14 @@ function upgradeExistingSchemaIfNeeded(): void {
     CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id);
   `);
 
-  const pbRow = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='processing_batches'")
-    .get() as { sql: string } | undefined;
-
-  if (pbRow && (!pbRow.sql.includes("'drying'") || !hasColumn('processing_batches', 'drying_started_date'))) {
-    db.exec('PRAGMA foreign_keys = OFF;');
-    withTransaction(() => {
-      db.exec(`
-        CREATE TABLE processing_batches_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          batch_code TEXT NOT NULL UNIQUE,
-          started_date TEXT NOT NULL,
-          drying_started_date TEXT,
-          completed_date TEXT,
-          status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
-          fresh_used_kg REAL NOT NULL DEFAULT 0,
-          fresh_cost_allocated REAL NOT NULL DEFAULT 0,
-          wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
-          wet_cost_allocated REAL NOT NULL DEFAULT 0,
-          wet_bean_kg REAL NOT NULL,
-          processing_expense REAL NOT NULL DEFAULT 0,
-          bulk_loss_kg REAL NOT NULL DEFAULT 0,
-          bulk_loss_value REAL NOT NULL DEFAULT 0,
-          grade_a_kg REAL NOT NULL DEFAULT 0,
-          grade_b_kg REAL NOT NULL DEFAULT 0,
-          grade_c_kg REAL NOT NULL DEFAULT 0,
-          dried_total_kg REAL NOT NULL DEFAULT 0,
-          cost_per_dried_kg REAL NOT NULL DEFAULT 0,
-          notes TEXT NOT NULL DEFAULT '',
-          created_at TEXT NOT NULL
-        );
-        INSERT INTO processing_batches_new (
-          id, batch_code, started_date, drying_started_date, completed_date, status,
-          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
-          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
-          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
-        )
-        SELECT
-          id, batch_code, started_date, NULL, completed_date, status,
-          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
-          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
-          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
-        FROM processing_batches;
-        DROP TABLE processing_batches;
-        ALTER TABLE processing_batches_new RENAME TO processing_batches;
-        CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status);
-      `);
-    });
-    db.exec('PRAGMA foreign_keys = ON;');
-  }
-
   const bgsRow = db
     .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='batch_grade_stock'")
     .get() as { sql: string } | undefined;
 
   if (bgsRow && !bgsRow.sql.includes("'BULK'")) {
-    db.exec('PRAGMA foreign_keys = OFF;');
     withTransaction(() => {
       db.exec(`
+        DROP TABLE IF EXISTS batch_grade_stock_new;
         CREATE TABLE batch_grade_stock_new (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           batch_id INTEGER NOT NULL,
@@ -175,6 +124,7 @@ function upgradeExistingSchemaIfNeeded(): void {
         DROP TABLE batch_grade_stock;
         ALTER TABLE batch_grade_stock_new RENAME TO batch_grade_stock;
 
+        DROP TABLE IF EXISTS sales_dispatches_new;
         CREATE TABLE sales_dispatches_new (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           dispatch_code TEXT NOT NULL UNIQUE,
@@ -224,7 +174,117 @@ function upgradeExistingSchemaIfNeeded(): void {
         }
       }
     });
-    db.exec('PRAGMA foreign_keys = ON;');
+  }
+
+  const pbRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='processing_batches'")
+    .get() as { sql: string } | undefined;
+
+  if (pbRow && (!pbRow.sql.includes("'drying'") || !hasColumn('processing_batches', 'drying_started_date'))) {
+    withTransaction(() => {
+      db.exec(`
+        DROP TABLE IF EXISTS fermentation_logs_backup;
+        CREATE TABLE fermentation_logs_backup (
+          id INTEGER PRIMARY KEY,
+          batch_id INTEGER NOT NULL,
+          log_date TEXT NOT NULL,
+          log_time TEXT NOT NULL DEFAULT '',
+          temperature_c REAL NOT NULL,
+          turned INTEGER NOT NULL DEFAULT 0,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO fermentation_logs_backup (id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+        SELECT id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at FROM fermentation_logs;
+        DROP TABLE fermentation_logs;
+
+        DROP TABLE IF EXISTS batch_grade_stock_backup;
+        CREATE TABLE batch_grade_stock_backup (
+          id INTEGER PRIMARY KEY,
+          batch_id INTEGER NOT NULL,
+          grade TEXT NOT NULL,
+          initial_kg REAL NOT NULL,
+          remaining_kg REAL NOT NULL,
+          cost_per_kg REAL NOT NULL
+        );
+        INSERT INTO batch_grade_stock_backup (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
+        SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg FROM batch_grade_stock;
+        DROP TABLE batch_grade_stock;
+
+        DROP TABLE IF EXISTS processing_batches_new;
+        CREATE TABLE processing_batches_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          batch_code TEXT NOT NULL UNIQUE,
+          started_date TEXT NOT NULL,
+          drying_started_date TEXT,
+          completed_date TEXT,
+          status TEXT NOT NULL CHECK (status IN ('fermenting', 'drying', 'completed')),
+          fresh_used_kg REAL NOT NULL DEFAULT 0,
+          fresh_cost_allocated REAL NOT NULL DEFAULT 0,
+          wet_purchased_used_kg REAL NOT NULL DEFAULT 0,
+          wet_cost_allocated REAL NOT NULL DEFAULT 0,
+          wet_bean_kg REAL NOT NULL,
+          processing_expense REAL NOT NULL DEFAULT 0,
+          bulk_loss_kg REAL NOT NULL DEFAULT 0,
+          bulk_loss_value REAL NOT NULL DEFAULT 0,
+          grade_a_kg REAL NOT NULL DEFAULT 0,
+          grade_b_kg REAL NOT NULL DEFAULT 0,
+          grade_c_kg REAL NOT NULL DEFAULT 0,
+          dried_total_kg REAL NOT NULL DEFAULT 0,
+          cost_per_dried_kg REAL NOT NULL DEFAULT 0,
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO processing_batches_new (
+          id, batch_code, started_date, drying_started_date, completed_date, status,
+          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+        )
+        SELECT
+          id, batch_code, started_date, NULL, completed_date, status,
+          fresh_used_kg, fresh_cost_allocated, wet_purchased_used_kg, wet_cost_allocated,
+          wet_bean_kg, processing_expense, bulk_loss_kg, bulk_loss_value,
+          grade_a_kg, grade_b_kg, grade_c_kg, dried_total_kg, cost_per_dried_kg, notes, created_at
+        FROM processing_batches;
+        DROP TABLE processing_batches;
+        ALTER TABLE processing_batches_new RENAME TO processing_batches;
+        CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status);
+
+        CREATE TABLE batch_grade_stock (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          batch_id INTEGER NOT NULL,
+          grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'BULK')),
+          initial_kg REAL NOT NULL,
+          remaining_kg REAL NOT NULL,
+          cost_per_kg REAL NOT NULL,
+          FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
+        );
+        INSERT INTO batch_grade_stock (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
+        SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg
+        FROM batch_grade_stock_backup
+        WHERE batch_id IN (SELECT id FROM processing_batches);
+        DROP TABLE batch_grade_stock_backup;
+
+        CREATE TABLE fermentation_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          batch_id INTEGER NOT NULL,
+          log_date TEXT NOT NULL,
+          log_time TEXT NOT NULL DEFAULT '',
+          temperature_c REAL NOT NULL,
+          turned INTEGER NOT NULL DEFAULT 0 CHECK (turned IN (0, 1)),
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
+        );
+        INSERT INTO fermentation_logs (id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+        SELECT id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at
+        FROM fermentation_logs_backup
+        WHERE batch_id IN (SELECT id FROM processing_batches);
+        DROP TABLE fermentation_logs_backup;
+        CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id);
+      `);
+    });
   }
 }
 

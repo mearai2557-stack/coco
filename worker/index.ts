@@ -188,13 +188,95 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
       await db.prepare('ALTER TABLE processing_batches ADD COLUMN wet_cost_allocated REAL NOT NULL DEFAULT 0').run();
     }
 
+    const bgsRow = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='batch_grade_stock'")
+      .first<{ sql: string }>();
+
+    if (bgsRow && !bgsRow.sql.includes("'BULK'")) {
+      await db.batch([
+        db.prepare('DROP TABLE IF EXISTS batch_grade_stock_new'),
+        db.prepare(`
+          CREATE TABLE batch_grade_stock_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id INTEGER NOT NULL,
+            grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'BULK')),
+            initial_kg REAL NOT NULL,
+            remaining_kg REAL NOT NULL,
+            cost_per_kg REAL NOT NULL,
+            FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
+          )
+        `),
+        db.prepare(`
+          INSERT INTO batch_grade_stock_new (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
+          SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg FROM batch_grade_stock
+        `),
+        db.prepare('DROP TABLE batch_grade_stock'),
+        db.prepare('ALTER TABLE batch_grade_stock_new RENAME TO batch_grade_stock'),
+        db.prepare('DROP TABLE IF EXISTS sales_dispatches_new'),
+        db.prepare(`
+          CREATE TABLE sales_dispatches_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dispatch_code TEXT NOT NULL UNIQUE,
+            dispatch_date TEXT NOT NULL,
+            customer_name TEXT NOT NULL,
+            grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'BULK')),
+            weight_kg REAL NOT NULL,
+            price_per_kg REAL NOT NULL,
+            total_revenue REAL NOT NULL,
+            cogs_total REAL NOT NULL,
+            gross_profit REAL NOT NULL,
+            batch_allocations_json TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          )
+        `),
+        db.prepare('INSERT INTO sales_dispatches_new SELECT * FROM sales_dispatches'),
+        db.prepare('DROP TABLE sales_dispatches'),
+        db.prepare('ALTER TABLE sales_dispatches_new RENAME TO sales_dispatches'),
+      ]);
+    }
+
     const pbRow = await db
       .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='processing_batches'")
       .first<{ sql: string }>();
 
     if (pbRow && (!pbRow.sql.includes("'drying'") || !(await hasColumnD1(db, 'processing_batches', 'drying_started_date')))) {
-      await db.prepare('PRAGMA foreign_keys = OFF').run();
       await db.batch([
+        db.prepare('DROP TABLE IF EXISTS fermentation_logs_backup'),
+        db.prepare(`
+          CREATE TABLE fermentation_logs_backup (
+            id INTEGER PRIMARY KEY,
+            batch_id INTEGER NOT NULL,
+            log_date TEXT NOT NULL,
+            log_time TEXT NOT NULL DEFAULT '',
+            temperature_c REAL NOT NULL,
+            turned INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`
+          INSERT INTO fermentation_logs_backup (id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+          SELECT id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at FROM fermentation_logs
+        `),
+        db.prepare('DROP TABLE fermentation_logs'),
+        db.prepare('DROP TABLE IF EXISTS batch_grade_stock_backup'),
+        db.prepare(`
+          CREATE TABLE batch_grade_stock_backup (
+            id INTEGER PRIMARY KEY,
+            batch_id INTEGER NOT NULL,
+            grade TEXT NOT NULL,
+            initial_kg REAL NOT NULL,
+            remaining_kg REAL NOT NULL,
+            cost_per_kg REAL NOT NULL
+          )
+        `),
+        db.prepare(`
+          INSERT INTO batch_grade_stock_backup (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
+          SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg FROM batch_grade_stock
+        `),
+        db.prepare('DROP TABLE batch_grade_stock'),
+        db.prepare('DROP TABLE IF EXISTS processing_batches_new'),
         db.prepare(`
           CREATE TABLE processing_batches_new (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,19 +319,8 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
         db.prepare('DROP TABLE processing_batches'),
         db.prepare('ALTER TABLE processing_batches_new RENAME TO processing_batches'),
         db.prepare('CREATE INDEX IF NOT EXISTS idx_batches_status ON processing_batches(status)'),
-      ]);
-      await db.prepare('PRAGMA foreign_keys = ON').run();
-    }
-
-    const bgsRow = await db
-      .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='batch_grade_stock'")
-      .first<{ sql: string }>();
-
-    if (bgsRow && !bgsRow.sql.includes("'BULK'")) {
-      await db.prepare('PRAGMA foreign_keys = OFF').run();
-      await db.batch([
         db.prepare(`
-          CREATE TABLE batch_grade_stock_new (
+          CREATE TABLE batch_grade_stock (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             batch_id INTEGER NOT NULL,
             grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'BULK')),
@@ -260,33 +331,34 @@ async function ensureSchemaAndSeed(db: D1Database): Promise<void> {
           )
         `),
         db.prepare(`
-          INSERT INTO batch_grade_stock_new (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
-          SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg FROM batch_grade_stock
+          INSERT INTO batch_grade_stock (id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg)
+          SELECT id, batch_id, grade, initial_kg, remaining_kg, cost_per_kg
+          FROM batch_grade_stock_backup
+          WHERE batch_id IN (SELECT id FROM processing_batches)
         `),
-        db.prepare('DROP TABLE batch_grade_stock'),
-        db.prepare('ALTER TABLE batch_grade_stock_new RENAME TO batch_grade_stock'),
+        db.prepare('DROP TABLE batch_grade_stock_backup'),
         db.prepare(`
-          CREATE TABLE sales_dispatches_new (
+          CREATE TABLE fermentation_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            dispatch_code TEXT NOT NULL UNIQUE,
-            dispatch_date TEXT NOT NULL,
-            customer_name TEXT NOT NULL,
-            grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'BULK')),
-            weight_kg REAL NOT NULL,
-            price_per_kg REAL NOT NULL,
-            total_revenue REAL NOT NULL,
-            cogs_total REAL NOT NULL,
-            gross_profit REAL NOT NULL,
-            batch_allocations_json TEXT NOT NULL,
+            batch_id INTEGER NOT NULL,
+            log_date TEXT NOT NULL,
+            log_time TEXT NOT NULL DEFAULT '',
+            temperature_c REAL NOT NULL,
+            turned INTEGER NOT NULL DEFAULT 0 CHECK (turned IN (0, 1)),
             notes TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (batch_id) REFERENCES processing_batches(id)
           )
         `),
-        db.prepare('INSERT INTO sales_dispatches_new SELECT * FROM sales_dispatches'),
-        db.prepare('DROP TABLE sales_dispatches'),
-        db.prepare('ALTER TABLE sales_dispatches_new RENAME TO sales_dispatches'),
+        db.prepare(`
+          INSERT INTO fermentation_logs (id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at)
+          SELECT id, batch_id, log_date, log_time, temperature_c, turned, notes, created_at
+          FROM fermentation_logs_backup
+          WHERE batch_id IN (SELECT id FROM processing_batches)
+        `),
+        db.prepare('DROP TABLE fermentation_logs_backup'),
+        db.prepare('CREATE INDEX IF NOT EXISTS idx_ferm_logs_batch ON fermentation_logs(batch_id, log_date, log_time, id)'),
       ]);
-      await db.prepare('PRAGMA foreign_keys = ON').run();
     }
 
     await db
