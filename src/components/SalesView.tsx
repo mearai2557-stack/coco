@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Trash2, Truck } from 'lucide-react';
+import { FileText, Trash2, Truck } from 'lucide-react';
 import type { BatchGradeLot, CocoaGrade, DashboardSummary, SalesDispatch } from '../types';
 import { formatDateThai, formatKg, formatThb, todayIso } from '../lib/format';
+import { exportSalesPdf } from '../lib/pdfReport';
 
 interface SalesViewProps {
   sales: SalesDispatch[];
@@ -28,6 +29,7 @@ export function SalesView({ sales, gradeLots, summary, onCreateSale, onDeleteSal
   const [pricePerKg, setPricePerKg] = useState('295');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const lotsForGrade = useMemo(
     () => gradeLots.filter((l) => l.grade === grade && l.remaining_kg > 0.001),
@@ -81,6 +83,15 @@ export function SalesView({ sales, gradeLots, summary, onCreateSale, onDeleteSal
       setSelectedBatchId('FIFO');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportSalesPdf(sales, summary);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -334,11 +345,22 @@ export function SalesView({ sales, gradeLots, summary, onCreateSale, onDeleteSal
           </div>
 
           <div className="bg-white border border-[#E5E5E0] rounded-xl overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-[#E5E5E0]">
-              <h2 className="text-base font-semibold text-[#1C1917]">รายการจ่ายสินค้าออกล่าสุด</h2>
-              <p className="text-xs text-[#57534E] mt-0.5 font-mono tabular-nums">
-                ทั้งหมด {sales.length} รายการ · ยอดขายสะสม {formatThb(summary.totals.total_sales_revenue)}
-              </p>
+            <div className="p-4 sm:p-5 border-b border-[#E5E5E0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#1C1917]">รายการจ่ายสินค้าออกล่าสุด</h2>
+                <p className="text-xs text-[#57534E] mt-0.5 font-mono tabular-nums">
+                  ทั้งหมด {sales.length} รายการ · ยอดขายสะสม {formatThb(summary.totals.total_sales_revenue)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportPdf}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#291D16] hover:bg-[#1C1917] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-auto disabled:opacity-50"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>{exportingPdf ? 'กำลังสร้าง PDF...' : 'เซฟ PDF'}</span>
+              </button>
             </div>
 
             {/* Desktop Table */}

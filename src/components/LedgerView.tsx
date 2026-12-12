@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import { Download, FileText, Search } from 'lucide-react';
 import type { LedgerTxType, StockLedgerEntry } from '../types';
 import { downloadCsv, formatDateThai, formatKg, formatThb } from '../lib/format';
+import { exportLedgerPdf } from '../lib/pdfReport';
 
 interface LedgerViewProps {
   entries: StockLedgerEntry[];
@@ -21,6 +22,7 @@ export function LedgerView({ entries }: LedgerViewProps) {
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -52,6 +54,21 @@ export function LedgerView({ entries }: LedgerViewProps) {
         r.notes,
       ])
     );
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const parts = [
+        txType === 'ALL' ? 'ทุกประเภท' : TX_TYPE_LABELS[txType],
+        dateFrom ? `ตั้งแต่ ${formatDateThai(dateFrom)}` : '',
+        dateTo ? `ถึง ${formatDateThai(dateTo)}` : '',
+        search.trim() ? `ค้นหา "${search.trim()}"` : '',
+      ].filter(Boolean);
+      await exportLedgerPdf(filtered, parts.join(' · '));
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   return (
@@ -89,10 +106,19 @@ export function LedgerView({ entries }: LedgerViewProps) {
             <button
               type="button"
               onClick={handleExport}
-              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E5E5E0] bg-white hover:bg-[#F3F3EE] text-xs font-medium text-[#1C1917] flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E5E5E0] bg-white hover:bg-[#F3F3EE] text-xs font-medium text-[#1C1917] flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>ส่งออก CSV</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={handleExportPdf}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#291D16] hover:bg-[#1C1917] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{exportingPdf ? 'กำลังสร้าง PDF...' : 'เซฟ PDF'}</span>
             </button>
           </div>
         </div>

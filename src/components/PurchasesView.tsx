@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, UserPlus } from 'lucide-react';
+import { FileText, Plus, Trash2, UserPlus } from 'lucide-react';
 import type { DashboardSummary, Farmer, FreshPurchase, RawMaterialType } from '../types';
 import { formatDateThai, formatKg, formatThb, todayIso } from '../lib/format';
+import { exportPurchasesPdf } from '../lib/pdfReport';
 
 interface PurchasesViewProps {
   farmers: Farmer[];
@@ -46,6 +47,7 @@ export function PurchasesView({
   const [newFarmerPhone, setNewFarmerPhone] = useState('');
   const [newFarmerLocation, setNewFarmerLocation] = useState('');
   const [savingFarmer, setSavingFarmer] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const selectedFarmerId = farmerId || farmers[0]?.id || 0;
   const estTotalCost = (Number(weightKg) || 0) * (Number(pricePerKg) || 0);
@@ -112,6 +114,23 @@ export function PurchasesView({
       setShowAddFarmer(false);
     } finally {
       setSavingFarmer(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const selectedFarmer = filterFarmerId
+        ? farmers.find((f) => String(f.id) === filterFarmerId)?.name
+        : '';
+      const parts = [
+        filterRawType === 'ALL' ? 'ผลสดและเมล็ดสด' : filterRawType === 'POD' ? 'เฉพาะผลสด' : 'เฉพาะเมล็ดสด',
+        filterDate ? `วันที่ ${formatDateThai(filterDate)}` : 'ทุกวัน',
+        selectedFarmer ? `เกษตรกร: ${selectedFarmer}` : 'เกษตรกรทั้งหมด',
+      ];
+      await exportPurchasesPdf(filteredPurchases, farmers, summary, parts.join(' · '));
+    } finally {
+      setExportingPdf(false);
     }
   };
 
@@ -447,6 +466,15 @@ export function PurchasesView({
                     ล้างตัวกรอง
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={handleExportPdf}
+                  className="ml-auto min-h-[40px] px-3 py-1.5 rounded-lg bg-[#291D16] hover:bg-[#1C1917] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{exportingPdf ? 'กำลังสร้าง PDF...' : 'เซฟ PDF'}</span>
+                </button>
               </div>
             </div>
 

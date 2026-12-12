@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FileText,
   Flame,
   PackageCheck,
   RefreshCw,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { DashboardSummary, ProcessingBatch, ProcessingBatchStatus } from '../types';
 import { formatDateThai, formatKg, formatThb, todayIso } from '../lib/format';
+import { exportProcessingListPdf, exportSingleBatchPdf } from '../lib/pdfReport';
 
 interface ProcessingViewProps {
   batches: ProcessingBatch[];
@@ -118,6 +120,7 @@ export function ProcessingView({
   const [gradeCKg, setGradeCKg] = useState('');
   const [extraExpense, setExtraExpense] = useState('0');
   const [completeNotes, setCompleteNotes] = useState('');
+  const [exportingPdfId, setExportingPdfId] = useState<'list' | number | null>(null);
   const [completing, setCompleting] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<'all' | ProcessingBatchStatus>('all');
@@ -749,26 +752,52 @@ export function ProcessingView({
                   {completedBatches.length} รอบ
                 </p>
               </div>
-              <div className="flex items-center gap-1 p-1 bg-[#F3F3EE] rounded-lg self-start overflow-x-auto max-w-full">
-                {(
-                  [
-                    { id: 'all', label: 'ทั้งหมด' },
-                    { id: 'fermenting', label: `กำลังหมัก (${fermentingBatches.length})` },
-                    { id: 'drying', label: `กำลังตาก (${dryingBatches.length})` },
-                    { id: 'completed', label: `เก็บแล้ว (${completedBatches.length})` },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setStatusFilter(t.id)}
-                    className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      statusFilter === t.id ? 'bg-white text-[#1C1917] shadow-xs' : 'text-[#57534E]'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center gap-2 self-start">
+                <div className="flex items-center gap-1 p-1 bg-[#F3F3EE] rounded-lg overflow-x-auto max-w-full">
+                  {(
+                    [
+                      { id: 'all', label: 'ทั้งหมด' },
+                      { id: 'fermenting', label: `กำลังหมัก (${fermentingBatches.length})` },
+                      { id: 'drying', label: `กำลังตาก (${dryingBatches.length})` },
+                      { id: 'completed', label: `เก็บแล้ว (${completedBatches.length})` },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setStatusFilter(t.id)}
+                      className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        statusFilter === t.id ? 'bg-white text-[#1C1917] shadow-xs' : 'text-[#57534E]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={exportingPdfId !== null}
+                  onClick={async () => {
+                    setExportingPdfId('list');
+                    try {
+                      const label =
+                        statusFilter === 'all'
+                          ? 'ทุกรอบการผลิต'
+                          : statusFilter === 'fermenting'
+                          ? 'เฉพาะกำลังหมัก'
+                          : statusFilter === 'drying'
+                          ? 'เฉพาะกำลังตาก'
+                          : 'เฉพาะเก็บเข้าคลังแล้ว';
+                      await exportProcessingListPdf(visibleBatches, label);
+                    } finally {
+                      setExportingPdfId(null);
+                    }
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#291D16] hover:bg-[#1C1917] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{exportingPdfId === 'list' ? 'กำลังสร้าง PDF...' : 'เซฟ PDF'}</span>
+                </button>
               </div>
             </div>
 
@@ -818,6 +847,24 @@ export function ProcessingView({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={exportingPdfId !== null}
+                            onClick={async () => {
+                              setExportingPdfId(batch.id);
+                              try {
+                                await exportSingleBatchPdf(batch);
+                              } finally {
+                                setExportingPdfId(null);
+                              }
+                            }}
+                            title={`เซฟใบบันทึกหมัก-ตาก ${batch.batch_code} เป็น PDF`}
+                            className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-[#E5E5E0] bg-white hover:bg-[#F3F3EE] text-xs font-medium text-[#1C1917] whitespace-nowrap flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-[#57534E]" />
+                            <span>{exportingPdfId === batch.id ? 'สร้าง...' : 'เซฟ PDF'}</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => toggleLogPanel(batch)}

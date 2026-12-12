@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowRight, Download, TrendingDown, TrendingUp } from 'lucide-react';
+import { ArrowRight, Download, FileText, TrendingDown, TrendingUp } from 'lucide-react';
 import type { CocoaGrade, DashboardSummary } from '../types';
 import { downloadCsv, formatDateThai, formatKg, formatThb } from '../lib/format';
+import { exportDashboardPdf } from '../lib/pdfReport';
 import type { NavTab } from './Layout';
 
 interface DashboardViewProps {
@@ -11,6 +12,7 @@ interface DashboardViewProps {
 
 export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
   const [batchFilter, setBatchFilter] = useState<'all' | 'completed' | 'in_progress'>('all');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const filteredBatches = summary.batch_analytics.filter((b) => {
     if (batchFilter === 'all') return true;
@@ -80,6 +82,15 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
         b.realized_pnl,
       ])
     );
+  };
+
+  const handleExportPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportDashboardPdf(summary, batchFilter);
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   return (
@@ -325,10 +336,20 @@ export function DashboardView({ summary, onNavigate }: DashboardViewProps) {
             <button
               type="button"
               onClick={handleExportBatchReport}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E5E5E0] bg-white hover:bg-[#F3F3EE] text-xs font-medium text-[#1C1917] flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E5E5E0] bg-white hover:bg-[#F3F3EE] text-xs font-medium text-[#1C1917] flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>ส่งออก CSV</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={handleExportPdf}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#291D16] hover:bg-[#1C1917] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>{exportingPdf ? 'กำลังสร้าง PDF...' : 'เซฟ PDF'}</span>
             </button>
           </div>
         </div>
